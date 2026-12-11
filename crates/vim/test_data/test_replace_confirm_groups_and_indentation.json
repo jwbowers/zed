@@ -1,0 +1,46 @@
+{"Put":{"state":"ˇab cb"}}
+{"Key":":"}
+{"Key":"%"}
+{"Key":"s"}
+{"Key":"/"}
+{"Key":"\\"}
+{"Key":"("}
+{"Key":"["}
+{"Key":"a"}
+{"Key":"-"}
+{"Key":"z"}
+{"Key":"]"}
+{"Key":"\\"}
+{"Key":")"}
+{"Key":"b"}
+{"Key":"/"}
+{"Key":"\\"}
+{"Key":"1"}
+{"Key":"x"}
+{"Key":"/"}
+{"Key":"g"}
+{"Key":"c"}
+{"Key":"enter"}
+{"Key":"y"}
+{"Key":"y"}
+{"Get":{"state":"ˇax cx","mode":"Normal"}}
+{"Put":{"state":"ˇbb\n    x aa\n    y aa"}}
+{"Key":":"}
+{"Key":"1"}
+{"Key":","}
+{"Key":"$"}
+{"Key":"space"}
+{"Key":"s"}
+{"Key":"/"}
+{"Key":"a"}
+{"Key":"a"}
+{"Key":"/"}
+{"Key":"d"}
+{"Key":"d"}
+{"Key":"/"}
+{"Key":"g"}
+{"Key":"c"}
+{"Key":"enter"}
+{"Key":"y"}
+{"Key":"y"}
+{"Get":{"state":"bb\n    x dd\nˇ    y dd","mode":"Normal"}}

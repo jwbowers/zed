@@ -152,6 +152,7 @@ pub enum Operator {
     ToggleComments,
     ToggleBlockComments,
     ReplaceWithRegister,
+    ConfirmSubstitute,
     Exchange,
     HelixMatch,
     HelixNext {
@@ -1100,6 +1101,7 @@ impl Operator {
             Operator::ShellCommand => "sh",
             Operator::Rewrap => "gq",
             Operator::ReplaceWithRegister => "gR",
+            Operator::ConfirmSubstitute => "confirm_substitute",
             Operator::Exchange => "cx",
             Operator::Outdent => "<",
             Operator::Uppercase => "gU",
@@ -1140,6 +1142,7 @@ impl Operator {
             } => format!("^V{}", make_visible(prefix)),
             Operator::AutoIndent => "=".to_string(),
             Operator::ShellCommand => "=".to_string(),
+            Operator::ConfirmSubstitute => "replace (y/n/a/q/l)?".to_string(),
             Operator::HelixMatch => "m".to_string(),
             Operator::HelixNext { .. } => "]".to_string(),
             Operator::HelixPrevious { .. } => "[".to_string(),
@@ -1175,6 +1178,7 @@ impl Operator {
                 target: Some(_), ..
             }
             | Operator::DeleteSurrounds
+            | Operator::ConfirmSubstitute
             | Operator::HelixJump { .. } => true,
             Operator::Change
             | Operator::Delete
@@ -1247,6 +1251,7 @@ impl Operator {
             | Operator::RecordRegister
             | Operator::ReplayRegister
             | Operator::HelixMatch
+            | Operator::ConfirmSubstitute
             | Operator::HelixJump { .. } => false,
         }
     }

@@ -1,0 +1,14 @@
+{"Put":{"state":"aa\n\nˇbb"}}
+{"Key":":"}
+{"Key":"3"}
+{"Key":"m"}
+{"Key":"1"}
+{"Key":"enter"}
+{"Get":{"state":"aa\nˇbb\n","mode":"Normal"}}
+{"Put":{"state":"aa\n\nˇbb"}}
+{"Key":":"}
+{"Key":"1"}
+{"Key":"m"}
+{"Key":"$"}
+{"Key":"enter"}
+{"Get":{"state":"\nbb\nˇaa","mode":"Normal"}}

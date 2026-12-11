@@ -50,6 +50,7 @@ use crate::{
     object::Object,
     rewrap::Rewrap,
     state::{Mark, Mode},
+    transfer_lines::TransferLines,
     visual::VisualDeleteLine,
 };
 
@@ -976,7 +977,7 @@ pub fn register(editor: &mut Editor, cx: &mut Context<Vim>) {
 }
 
 #[derive(Default)]
-struct VimCommand {
+pub(crate) struct VimCommand {
     prefix: &'static str,
     suffix: &'static str,
     action: Option<Box<dyn Action>>,
@@ -996,6 +997,8 @@ struct VimCommand {
         >,
     >,
     has_filename: bool,
+    /// Whether a line can follow the command without a space, as in `:m0` or `:t.`.
+    has_adjacent_line: bool,
 }
 
 struct ParsedQuery {
@@ -1054,6 +1057,12 @@ impl VimCommand {
         f: impl Fn(Box<dyn Action>, &CommandRange) -> Option<Box<dyn Action>> + Send + Sync + 'static,
     ) -> Self {
         self.range = Some(Box::new(f));
+        self
+    }
+
+    /// Allow a line to follow the command without a space, as in `:m0` or `:t.`.
+    fn adjacent_line(mut self) -> Self {
+        self.has_adjacent_line = true;
         self
     }
 
@@ -1145,7 +1154,9 @@ impl VimCommand {
         let has_bang = rest.starts_with('!');
         let rest = rest.trim_prefix('!');
         let has_space = rest.starts_with(' ');
-        if !has_bang && !has_space && !rest.is_empty() {
+        let has_adjacent_line = self.has_adjacent_line
+            && rest.starts_with(|c: char| c.is_ascii_digit() || "'.+-$".contains(c));
+        if !has_bang && !has_space && !has_adjacent_line && !rest.is_empty() {
             return None;
         }
         Some(ParsedQuery {
@@ -1248,7 +1259,7 @@ impl VimCommand {
         }
     }
 
-    fn parse_position(chars: &mut Peekable<Chars>) -> Option<Position> {
+    pub(crate) fn parse_position(chars: &mut Peekable<Chars>) -> Option<Position> {
         match chars.peek()? {
             '0'..='9' => {
                 let row = Self::parse_u32(chars);
@@ -1310,7 +1321,7 @@ impl VimCommand {
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq)]
-enum Position {
+pub(crate) enum Position {
     Line { row: u32, offset: i32 },
     Mark { name: char, offset: i32 },
     LastLine { offset: i32 },
@@ -1318,7 +1329,7 @@ enum Position {
 }
 
 impl Position {
-    fn buffer_row(
+    pub(crate) fn buffer_row(
         &self,
         vim: &Vim,
         editor: &mut Editor,
@@ -1376,8 +1387,8 @@ impl Position {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CommandRange {
-    start: Position,
-    end: Option<Position>,
+    pub(crate) start: Position,
+    pub(crate) end: Option<Position>,
 }
 
 impl CommandRange {
@@ -1425,6 +1436,36 @@ impl CommandRange {
             end: Some(Position::LastLine { offset: 0 }),
         }
     }
+}
+
+fn transfer_lines_command(
+    pattern: (&'static str, &'static str),
+    remove_original: bool,
+) -> VimCommand {
+    VimCommand::new(
+        pattern,
+        TransferLines {
+            range: None,
+            destination: String::new(),
+            remove_original,
+        },
+    )
+    .adjacent_line()
+    .args(move |_, destination| {
+        Some(
+            TransferLines {
+                range: None,
+                destination,
+                remove_original,
+            }
+            .boxed_clone(),
+        )
+    })
+    .range(|action, range| {
+        let mut action = action.as_any().downcast_ref::<TransferLines>()?.clone();
+        action.range = Some(range.clone());
+        Some(Box::new(action))
+    })
 }
 
 fn generate_commands(_: &App) -> Vec<VimCommand> {
@@ -1740,6 +1781,9 @@ fn generate_commands(_: &App) -> Vec<VimCommand> {
                 .boxed_clone(),
             )
         }),
+        transfer_lines_command(("co", "py"), false),
+        transfer_lines_command(("t", ""), false),
+        transfer_lines_command(("m", "ove"), true),
         VimCommand::new(("reg", "isters"), ToggleRegistersView).bang(ToggleRegistersView),
         VimCommand::new(("di", "splay"), ToggleRegistersView).bang(ToggleRegistersView),
         VimCommand::new(("marks", ""), ToggleMarksView).bang(ToggleMarksView),
@@ -3762,6 +3806,740 @@ mod test {
             "},
             Mode::VisualLine,
         );
+    }
+
+    // `:copy` puts a copy of the line just below the destination line, and the cursor
+    // goes to the copy. Neovim supplied every expected result in these tests.
+    #[gpui::test]
+    async fn test_command_copy_line(cx: &mut TestAppContext) {
+        let mut cx = NeovimBackedTestContext::new(cx).await;
+
+        // The form that people type most: spaces around the command.
+        cx.simulate(
+            ": 1 space c o space 3 enter",
+            indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                aa
+                bb
+                cc
+                aˇa
+                dd
+                ee
+                ff"});
+
+        // No spaces.
+        cx.simulate(
+            ": 1 c o 3 enter",
+            indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                aa
+                bb
+                cc
+                aˇa
+                dd
+                ee
+                ff"});
+
+        cx.simulate(
+            ": 1 c o p y space 3 enter",
+            indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                aa
+                bb
+                cc
+                aˇa
+                dd
+                ee
+                ff"});
+
+        // `:t` is another name for `:copy`.
+        cx.simulate(
+            ": 1 t 3 enter",
+            indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                aa
+                bb
+                cc
+                aˇa
+                dd
+                ee
+                ff"});
+
+        // With no range, the command acts on the cursor's line.
+        cx.simulate(
+            ": c o space . enter",
+            indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                aa
+                bb
+                cc
+                dd
+                dˇd
+                ee
+                ff"});
+    }
+
+    // The destination can be a line number, `0`, `.` or `$`.
+    #[gpui::test]
+    async fn test_command_copy_destinations(cx: &mut TestAppContext) {
+        let mut cx = NeovimBackedTestContext::new(cx).await;
+
+        // A range of lines. The cursor goes to the last line copied.
+        cx.simulate(
+            ": 2 , 3 space c o space 5 enter",
+            indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                aa
+                bb
+                cc
+                dd
+                ee
+                bb
+                cˇc
+                ff"});
+
+        // Line 0 means above the first line.
+        cx.simulate(
+            ": 3 space c o space 0 enter",
+            indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                cˇc
+                aa
+                bb
+                cc
+                dd
+                ee
+                ff"});
+
+        // The last line has no newline after it, so it needs separate handling.
+        cx.simulate(
+            ": 1 space c o space $ enter",
+            indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                aa
+                bb
+                cc
+                dd
+                ee
+                ff
+                aˇa"});
+
+        // A visual selection.
+        cx.simulate(
+            "shift-v j : c o $ enter",
+            indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                aa
+                bb
+                cc
+                dd
+                ee
+                ff
+                dd
+                eˇe"});
+    }
+
+    // The destination counts lines as they were before the move. `:1m3` therefore
+    // leaves the moved line third and not fourth.
+    #[gpui::test]
+    async fn test_command_move_down(cx: &mut TestAppContext) {
+        let mut cx = NeovimBackedTestContext::new(cx).await;
+
+        cx.simulate(
+            ": 1 space m space 3 enter",
+            indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                bb
+                cc
+                aˇa
+                dd
+                ee
+                ff"});
+
+        cx.simulate(
+            ": 1 m 3 enter",
+            indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                bb
+                cc
+                aˇa
+                dd
+                ee
+                ff"});
+
+        cx.simulate(
+            ": 1 m o v e space 3 enter",
+            indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                bb
+                cc
+                aˇa
+                dd
+                ee
+                ff"});
+
+        cx.simulate(
+            ": 2 , 3 space m space 5 enter",
+            indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                aa
+                dd
+                ee
+                bb
+                cˇc
+                ff"});
+
+        // The moved line becomes the last line, which has no newline after it.
+        cx.simulate(
+            ": 1 m $ enter",
+            indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                bb
+                cc
+                dd
+                ee
+                ff
+                aˇa"});
+
+        // One line down from the cursor's line.
+        cx.simulate(
+            ": m + 1 enter",
+            indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                aa
+                bb
+                cc
+                ee
+                dˇd
+                ff"});
+    }
+
+    // Moving up must not count the moved lines twice.
+    #[gpui::test]
+    async fn test_command_move_up(cx: &mut TestAppContext) {
+        let mut cx = NeovimBackedTestContext::new(cx).await;
+
+        cx.simulate(
+            ": 5 space m space 1 enter",
+            indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                aa
+                eˇe
+                bb
+                cc
+                dd
+                ff"});
+
+        cx.simulate(
+            ": 4 , 5 space m space 1 enter",
+            indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                aa
+                dd
+                eˇe
+                bb
+                cc
+                ff"});
+
+        cx.simulate(
+            ": 3 m 0 enter",
+            indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                cˇc
+                aa
+                bb
+                dd
+                ee
+                ff"});
+
+        // The line that leaves has no newline after it, and line `ee` must lose its own.
+        cx.simulate(
+            ": 6 m 0 enter",
+            indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                fˇf
+                aa
+                bb
+                cc
+                dd
+                ee"});
+
+        // One line up: below the line that is two above the cursor's line.
+        cx.simulate(
+            ": m - 2 enter",
+            indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                aa
+                bb
+                dˇd
+                cc
+                ee
+                ff"});
+
+        cx.simulate(
+            "shift-v j : m 0 enter",
+            indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                dd
+                eˇe
+                aa
+                bb
+                cc
+                ff"});
+    }
+
+    // No text may be lost when a destination makes no sense.
+    #[gpui::test]
+    async fn test_command_move_into_itself(cx: &mut TestAppContext) {
+        let mut cx = NeovimBackedTestContext::new(cx).await;
+
+        // Line 3 is inside lines 2 to 4, so Neovim refuses to move them.
+        cx.simulate(
+            ": 2 , 4 m 3 enter",
+            indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"});
+
+        // The lines are already below line 4 and already below line 1.
+        cx.simulate(
+            ": 2 , 4 m 4 enter",
+            indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"});
+
+        cx.simulate(
+            ": 2 , 4 m 1 enter",
+            indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"});
+
+        // There is no line 99, so nothing is copied.
+        cx.simulate(
+            ": 1 space c o space 9 9 enter",
+            indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                aa
+                bb
+                cc
+                dˇd
+                ee
+                ff"});
+    }
+
+    // A move removes lines and inserts them, and one `u` must undo both. The text is
+    // checked before the `u` as well, or a command that did nothing would pass.
+    #[gpui::test]
+    async fn test_command_copy_and_move_undo(cx: &mut TestAppContext) {
+        let mut cx = NeovimBackedTestContext::new(cx).await;
+        let original = indoc! {"
+            aa
+            bb
+            cc
+            dˇd
+            ee
+            ff"};
+
+        cx.simulate(": 1 space c o space 3 enter", original)
+            .await
+            .assert_eq(indoc! {"
+                aa
+                bb
+                cc
+                aˇa
+                dd
+                ee
+                ff"});
+        cx.simulate_shared_keystrokes("u").await;
+        cx.shared_state().await.assert_eq(original);
+
+        cx.simulate(": 1 space m space 3 enter", original)
+            .await
+            .assert_eq(indoc! {"
+                bb
+                cc
+                aˇa
+                dd
+                ee
+                ff"});
+        cx.simulate_shared_keystrokes("u").await;
+        cx.shared_state().await.assert_eq(original);
+    }
+
+    // In visual mode, `.` is the top line of the selection.
+    #[gpui::test]
+    async fn test_command_copy_and_move_from_visual_mode(cx: &mut TestAppContext) {
+        let mut cx = NeovimBackedTestContext::new(cx).await;
+
+        cx.simulate(
+            "shift-v j : c o . enter",
+            indoc! {"
+                aa
+                bb
+                ˇcc
+                dd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                aa
+                bb
+                cc
+                cc
+                ˇdd
+                dd
+                ee
+                ff"});
+
+        cx.simulate(
+            "shift-v k : c o . enter",
+            indoc! {"
+                aa
+                bb
+                ˇcc
+                dd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                aa
+                bb
+                bb
+                ˇcc
+                cc
+                dd
+                ee
+                ff"});
+    }
+
+    // `:g` runs the command once for each line that matches.
+    #[gpui::test]
+    async fn test_command_copy_and_move_matching_lines(cx: &mut TestAppContext) {
+        let mut cx = NeovimBackedTestContext::new(cx).await;
+
+        // Each line goes above the ones that moved before it.
+        cx.simulate(
+            ": g / [ a c e ] / m 0 enter",
+            indoc! {"
+                aa
+                bb
+                ˇcc
+                dd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                ˇee
+                cc
+                aa
+                bb
+                dd
+                ff"});
+
+        cx.simulate(
+            ": g / [ a c e ] / c o $ enter",
+            indoc! {"
+                aa
+                bb
+                ˇcc
+                dd
+                ee
+                ff"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                aa
+                bb
+                cc
+                dd
+                ee
+                ff
+                aa
+                cc
+                ˇee"});
+    }
+
+    // Almost every file ends with a newline, and Zed shows an empty row below it. Vim has
+    // no such row, so `$` must mean the last line that has text.
+    #[gpui::test]
+    async fn test_command_copy_and_move_with_final_newline(cx: &mut TestAppContext) {
+        let mut cx = VimTestContext::new(cx, true).await;
+
+        cx.set_state("ˇaa\nbb\n", Mode::Normal);
+        cx.simulate_keystrokes(": 1 c o $ enter");
+        cx.assert_state("aa\nbb\nˇaa\n", Mode::Normal);
+
+        cx.set_state("ˇaa\nbb\n", Mode::Normal);
+        cx.simulate_keystrokes(": 1 m $ enter");
+        cx.assert_state("bb\nˇaa\n", Mode::Normal);
+
+        cx.set_state("ˇaa\nbb\n", Mode::Normal);
+        cx.simulate_keystrokes(": $ m 0 enter");
+        cx.assert_state("ˇbb\naa\n", Mode::Normal);
+
+        cx.set_state("ˇaa\nbb\n", Mode::Normal);
+        cx.simulate_keystrokes(": % c o $ enter");
+        cx.assert_state("aa\nbb\naa\nˇbb\n", Mode::Normal);
+    }
+
+    // Zed gives the empty row below the last line a number of its own. Someone who reads
+    // that number on the screen and types it means the end of the file.
+    #[gpui::test]
+    async fn test_command_copy_and_move_to_empty_last_row(cx: &mut TestAppContext) {
+        let mut cx = VimTestContext::new(cx, true).await;
+
+        cx.set_state("ˇaa\nbb\ncc\n", Mode::Normal);
+        cx.simulate_keystrokes(": 1 m 4 enter");
+        cx.assert_state("bb\ncc\nˇaa\n", Mode::Normal);
+
+        cx.set_state("ˇaa\nbb\ncc\n", Mode::Normal);
+        cx.simulate_keystrokes(": 1 c o 4 enter");
+        cx.assert_state("aa\nbb\ncc\nˇaa\n", Mode::Normal);
+
+        // As the end of a range, the number means the last line.
+        cx.set_state("ˇaa\nbb\ncc\n", Mode::Normal);
+        cx.simulate_keystrokes(": 2 , 4 m 0 enter");
+        cx.assert_state("bb\nˇcc\naa\n", Mode::Normal);
+
+        // There is nothing in that row to move, and line 3 must not move in its place.
+        cx.set_state("ˇaa\nbb\ncc\n", Mode::Normal);
+        cx.simulate_keystrokes(": 4 m 0 enter");
+        cx.assert_state("ˇaa\nbb\ncc\n", Mode::Normal);
+
+        // Line 5 is neither a line nor a row on the screen.
+        cx.set_state("ˇaa\nbb\ncc\n", Mode::Normal);
+        cx.simulate_keystrokes(": 1 m 5 enter");
+        cx.assert_state("ˇaa\nbb\ncc\n", Mode::Normal);
+    }
+
+    // An empty line next to the moved lines puts the removed text and the inserted text at
+    // the same place in the file.
+    #[gpui::test]
+    async fn test_command_move_past_empty_line(cx: &mut TestAppContext) {
+        let mut cx = NeovimBackedTestContext::new(cx).await;
+        cx.simulate(": 3 m 1 enter", "aa\n\nˇbb")
+            .await
+            .assert_eq("aa\nˇbb\n");
+        cx.simulate(": 1 m $ enter", "aa\n\nˇbb")
+            .await
+            .assert_eq("\nbb\nˇaa");
     }
 
     fn start_matching_lines(cx: &mut VimTestContext, normal_command: bool) {
