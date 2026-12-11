@@ -1,13 +1,17 @@
 use editor::{Editor, EditorSettings, MultiBufferOffset, SelectionEffects};
 use gpui::{Action, Context, TaskExt, Window, actions};
 use language::{CharKind, Point};
+use project::search::SearchQuery;
 use schemars::JsonSchema;
 use search::{BufferSearchBar, SearchOptions, buffer_search};
 use serde::Deserialize;
 use settings::Settings;
-use std::{iter::Peekable, str::Chars};
-use util::serde::default_true;
-use workspace::{notifications::NotifyResultExt, searchable::Direction};
+use std::{iter::Peekable, str::Chars, sync::Arc};
+use util::{ResultExt as _, serde::default_true};
+use workspace::{
+    notifications::NotifyResultExt,
+    searchable::{Direction, SearchableItem as _},
+};
 
 use crate::{
     Vim, VimSettings,
@@ -675,6 +679,7 @@ impl Vim {
             return;
         };
         let mut options = SearchOptions::REGEX;
+        let mut confirmation = None;
         let search = search_bar.update(cx, |search_bar, cx| {
             if !search_bar.show(window, cx) {
                 return None;
@@ -709,8 +714,31 @@ impl Vim {
             }
 
             search_bar.set_replacement(Some(&replacement.replacement), cx);
-            if replacement.flag_c {
-                search_bar.focus_replace(window, cx);
+            if replacement.flag_c && !replacement.flag_n {
+                confirmation = SearchQuery::regex(
+                    &search,
+                    false,
+                    options.contains(SearchOptions::CASE_SENSITIVE),
+                    false,
+                    options.contains(SearchOptions::ONE_MATCH_PER_LINE),
+                    Default::default(),
+                    Default::default(),
+                    false,
+                    None,
+                )
+                .log_err()
+                .map(|query| {
+                    let query = query.with_replacement(replacement.replacement.clone());
+                    let matches = editor.update(cx, |editor, cx| {
+                        let matches = editor.find_matches(Arc::new(query.clone()), window, cx);
+                        // The range limits only the questions. The search bar highlights
+                        // matches in the whole file, as it does after any other search.
+                        editor.clear_search_within_ranges(cx);
+                        matches
+                    });
+                    (query, matches)
+                });
+                options.set(SearchOptions::ONE_MATCH_PER_LINE, false);
             }
             Some(search_bar.search(&search, Some(options), true, window, cx))
         });
@@ -726,14 +754,16 @@ impl Vim {
             return;
         }
         let Some(search) = search else { return };
+        if replacement.flag_c {
+            if let Some((query, matches)) = confirmation {
+                self.start_confirm_substitute(matches, query, window, cx);
+            }
+            return;
+        }
         let search_bar = search_bar.downgrade();
         cx.spawn_in(window, async move |vim, cx| {
             search.await?;
             search_bar.update_in(cx, |search_bar, window, cx| {
-                if replacement.flag_c {
-                    search_bar.select_first_match(window, cx);
-                    return;
-                }
                 search_bar.select_last_match(window, cx);
                 search_bar.replace_all(&Default::default(), window, cx);
                 editor.update(cx, |editor, cx| editor.clear_search_within_ranges(cx));
@@ -762,12 +792,19 @@ impl Vim {
     }
 }
 
+/// Whether `\c` is an operator in Vim's default regex syntax and plain `c` is not. Zed's
+/// regex syntax has these the other way around. `=` is missing because it is an operator
+/// only in Vim.
+fn is_operator_when_escaped_in_vim(c: char) -> bool {
+    matches!(c, '(' | ')' | '|' | '+' | '?' | '{' | '}')
+}
+
 impl Replacement {
     // convert a vim query into something more usable by zed.
     // we don't attempt to fully convert between the two regex syntaxes,
-    // but we do flip \( and \) to ( and ) (and vice-versa) in the pattern,
-    // convert \+, \{ and \} to +, { and } in the pattern,
-    // convert \0..\9 to $0..$9 in the replacement so that common idioms work,
+    // but we do flip \(, \), \|, \+, \?, \{ and \} to (, ), |, +, ?, { and }
+    // (and vice-versa) in the pattern,
+    // convert \0..\9 to ${0}..${9} in the replacement so that common idioms work,
     // and escape literal `$` to `$$` in the replacement so vim's literal `$`
     // is not interpreted as a Rust regex capture-group reference.
     pub(crate) fn parse(mut chars: Peekable<Chars>) -> Option<Replacement> {
@@ -782,6 +819,8 @@ impl Replacement {
         let mut buffer = &mut search;
 
         let mut escaped = false;
+        let mut in_brackets = false;
+        let mut in_repetition = false;
         // 0 - parsing search
         // 1 - parsing replacement
         // 2 - parsing flags
@@ -791,13 +830,26 @@ impl Replacement {
             if escaped {
                 escaped = false;
                 if phase == 1 && c.is_ascii_digit() {
-                    buffer.push('$')
+                    // Without braces, `\1x` would become `$1x`, a group named "1x".
+                    buffer.push_str("${");
+                    buffer.push(c);
+                    buffer.push('}');
+                    continue;
                 } else if phase == 1 && c == '$' {
                     // Second '$' escapes by fallthrough
                     buffer.push('$')
-                // Vim's default regex syntax escapes grouping and repetition operators,
-                // while Zed's regex syntax uses them unescaped.
-                } else if phase == 0 && matches!(c, '(' | ')' | '+' | '{' | '}') {
+                // Vim's default regex syntax escapes grouping, alternation and repetition
+                // operators, while Zed's regex syntax uses them unescaped.
+                } else if phase == 0 && !in_brackets && c == '=' {
+                    // Vim has two ways to write \?.
+                    buffer.push('?');
+                    continue;
+                } else if phase == 0 && !in_brackets && is_operator_when_escaped_in_vim(c) {
+                    if c == delimiter {
+                        // Here the backslash only says that the pattern goes on.
+                        buffer.push('\\')
+                    }
+                    in_repetition = c == '{';
                 } else if c != delimiter {
                     buffer.push('\\')
                 }
@@ -815,8 +867,15 @@ impl Replacement {
                     break;
                 }
             } else {
-                // escape unescaped parens
-                if phase == 0 && (c == '(' || c == ')') {
+                if phase == 0 && in_brackets {
+                    // Every operator is an ordinary character between [ and ].
+                    in_brackets = c != ']';
+                } else if phase == 0 && in_repetition && c == '}' {
+                    // Vim lets the closing brace of \{3} go without its backslash.
+                    in_repetition = false;
+                } else if phase == 0 && c == '[' {
+                    in_brackets = true;
+                } else if phase == 0 && is_operator_when_escaped_in_vim(c) {
                     buffer.push('\\')
                 } else if phase == 1 && c == '$' {
                     // '$' is not special in the replacement clause,
@@ -857,7 +916,7 @@ mod test {
 
     use crate::{
         state::Mode,
-        test::{NeovimBackedTestContext, VimTestContext},
+        test::{NeovimBackedTestContext, SharedState, VimTestContext},
     };
     use editor::{DisplayPoint, Editor, HighlightKey, MultiBufferOffset, display_map::DisplayRow};
     use gpui::{
@@ -1655,20 +1714,419 @@ mod test {
         cx.assert_state(
             indoc! {
                 "dd
-            ddˇ
+            ˇdd
             aa"
             },
             Mode::Normal,
         );
+        // The questions are over, so enter moves the cursor and replaces nothing.
         cx.simulate_keystrokes("enter");
         cx.assert_state(
             indoc! {
                 "dd
-            ddˇ
-            aa"
+            dd
+            ˇaa"
             },
             Mode::Normal,
         );
+    }
+
+    // In a Vim pattern, `|` and `+` stand for themselves.
+    #[gpui::test]
+    async fn test_replace_pattern_ordinary_characters(cx: &mut gpui::TestAppContext) {
+        let mut cx = NeovimBackedTestContext::new(cx).await;
+
+        // The pipe in R. If `|` meant "or", Zed would match the empty text between
+        // every two characters and insert `%>%` there.
+        cx.simulate(
+            ": 1 , $ space s / | > / % > % / g enter",
+            indoc! {"
+                ˇx |> f() |> g()
+                h()"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                ˇx %>% f() %>% g()
+                h()"});
+
+        // `y+1` must not match `yy1`.
+        cx.simulate(
+            ": 1 , $ space s / y + 1 / w / g enter",
+            indoc! {"
+            ˇy+1 yy1"},
+        )
+        .await
+        .assert_eq(indoc! {"
+        ˇw yy1"});
+    }
+
+    // A backslash gives `|` and `+` their special meaning.
+    #[gpui::test]
+    async fn test_replace_pattern_escaped_operators(cx: &mut gpui::TestAppContext) {
+        let mut cx = NeovimBackedTestContext::new(cx).await;
+
+        // `\|` means "or".
+        cx.simulate(
+            ": % s / c a t \\ | d o g / p e t / g enter",
+            indoc! {"
+            ˇcat or dog"},
+        )
+        .await
+        .assert_eq(indoc! {"
+        ˇpet or pet"});
+
+        // `\+` means "one or more of the character before it".
+        cx.simulate(
+            ": % s / a \\ + b / x / g enter",
+            indoc! {"
+            ˇaab ab b"},
+        )
+        .await
+        .assert_eq(indoc! {"
+        ˇx x b"});
+
+        // Inside brackets, both characters stand for themselves.
+        cx.simulate(
+            ": % s / a [ | + ] b / x / g enter",
+            indoc! {"
+            ˇa|b a+b a-b"},
+        )
+        .await
+        .assert_eq(indoc! {"
+        ˇx x a-b"});
+    }
+
+    /// Runs a substitution with the `c` flag and types the answers. The command palette
+    /// may need a moment after enter, so the answers are typed after the command has run.
+    async fn simulate_answers(
+        cx: &mut NeovimBackedTestContext,
+        command: &str,
+        answers: &str,
+        initial_state: &str,
+    ) -> SharedState {
+        cx.set_shared_state(initial_state).await;
+        cx.simulate_shared_keystrokes(command).await;
+        cx.simulate_shared_keystrokes("enter").await;
+        cx.simulate_shared_keystrokes(answers).await;
+        cx.shared_state().await
+    }
+
+    // `:s///c` asks about each match, and the answer is a single key.
+    #[gpui::test]
+    async fn test_replace_confirm_yes_and_no(cx: &mut gpui::TestAppContext) {
+        let mut cx = NeovimBackedTestContext::new(cx).await;
+
+        // `y` replaces a match and goes to the next one.
+        simulate_answers(
+            &mut cx,
+            ": 1 , $ space s / a a / d d / g c",
+            "y y y y",
+            indoc! {"
+                ˇaa aa
+                aa
+                bb aa"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                dd dd
+                dd
+                ˇbb dd"});
+
+        // `n` leaves a match as it is.
+        simulate_answers(
+            &mut cx,
+            ": 1 , $ space s / a a / d d / g c",
+            "n y n n",
+            indoc! {"
+                ˇaa aa
+                aa
+                bb aa"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                aa dd
+                aa
+                bb ˇaa"});
+
+        simulate_answers(
+            &mut cx,
+            ": 1 , $ space s / a a / d d / g c",
+            "n n n n",
+            indoc! {"
+                ˇaa aa
+                aa
+                bb aa"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                aa aa
+                aa
+                bb ˇaa"});
+    }
+
+    // The answers that end the questions before the last match.
+    #[gpui::test]
+    async fn test_replace_confirm_finish_early(cx: &mut gpui::TestAppContext) {
+        let mut cx = NeovimBackedTestContext::new(cx).await;
+
+        // `a` replaces this match and all the rest.
+        simulate_answers(
+            &mut cx,
+            ": 1 , $ space s / a a / d d / g c",
+            "a",
+            indoc! {"
+                ˇaa aa
+                aa
+                bb aa"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                dd dd
+                dd
+                ˇbb dd"});
+
+        simulate_answers(
+            &mut cx,
+            ": 1 , $ space s / a a / d d / g c",
+            "y a",
+            indoc! {"
+                ˇaa aa
+                aa
+                bb aa"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                dd dd
+                dd
+                ˇbb dd"});
+
+        // `l` replaces this match and stops.
+        simulate_answers(
+            &mut cx,
+            ": 1 , $ space s / a a / d d / g c",
+            "l",
+            indoc! {"
+                ˇaa aa
+                aa
+                bb aa"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                ˇdd aa
+                aa
+                bb aa"});
+
+        // `q` and escape stop and keep the replacements already made.
+        simulate_answers(
+            &mut cx,
+            ": 1 , $ space s / a a / d d / g c",
+            "y q",
+            indoc! {"
+                ˇaa aa
+                aa
+                bb aa"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                dd ˇaa
+                aa
+                bb aa"});
+
+        simulate_answers(
+            &mut cx,
+            ": 1 , $ space s / a a / d d / g c",
+            "y escape",
+            indoc! {"
+                ˇaa aa
+                aa
+                bb aa"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                dd ˇaa
+                aa
+                bb aa"});
+    }
+
+    // Which matches Vim asks about.
+    #[gpui::test]
+    async fn test_replace_confirm_scope(cx: &mut gpui::TestAppContext) {
+        let mut cx = NeovimBackedTestContext::new(cx).await;
+
+        // The replacement contains the pattern. Text that was just inserted must not
+        // be offered again.
+        simulate_answers(
+            &mut cx,
+            ": 1 , $ space s / a a / a a a a / g c",
+            "y y y y",
+            indoc! {"
+                ˇaa aa
+                aa
+                bb aa"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                aaaa aaaa
+                aaaa
+                ˇbb aaaa"});
+
+        // Without `g`, Vim asks about only the first match on each line.
+        simulate_answers(
+            &mut cx,
+            ": 1 , $ space s / a a / d d / c",
+            "y n y",
+            indoc! {"
+                ˇaa aa
+                aa
+                bb aa"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                dd aa
+                aa
+                ˇbb dd"});
+
+        // With no range, Vim asks about only the cursor's line.
+        simulate_answers(
+            &mut cx,
+            ": s / a a / d d / g c",
+            "y",
+            indoc! {"
+                aa aa
+                ˇaa
+                bb aa"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                aa aa
+                ˇdd
+                bb aa"});
+    }
+
+    // In a Vim pattern, `?`, `{` and `}` stand for themselves too.
+    #[gpui::test]
+    async fn test_replace_pattern_optional_and_counted(cx: &mut gpui::TestAppContext) {
+        let mut cx = NeovimBackedTestContext::new(cx).await;
+
+        // A function body in R.
+        cx.simulate(
+            ": % s / { space x space } / { space y space } / g enter",
+            "ˇf <- function(x) { x }",
+        )
+        .await
+        .assert_eq("ˇf <- function(x) { y }");
+
+        cx.simulate(": % s / a ? / x / g enter", "ˇa? b")
+            .await
+            .assert_eq("ˇx b");
+
+        // `\?` means "zero or one of the character before it", and `\=` is the same.
+        cx.simulate(": % s / c o l o u \\ ? r / x / g enter", "ˇcolour color")
+            .await
+            .assert_eq("ˇx x");
+
+        cx.simulate(": % s / c o l o u \\ = r / x / g enter", "ˇcolour color")
+            .await
+            .assert_eq("ˇx x");
+
+        // `\{3}` means "three of the character before it". The backslash before `}` is
+        // optional.
+        cx.simulate(": % s / [ 0 - 9 ] \\ { 3 } / n / g enter", "ˇ123 12")
+            .await
+            .assert_eq("ˇn 12");
+
+        cx.simulate(": % s / [ 0 - 9 ] \\ { 2 , 3 \\ } / n / g enter", "ˇ123 12")
+            .await
+            .assert_eq("ˇn n");
+
+        cx.simulate(": % s / [ { } ] / | / g enter", "ˇa{b}c")
+            .await
+            .assert_eq("ˇa|b|c");
+    }
+
+    // One `u` takes back every replacement that the questions led to.
+    #[gpui::test]
+    async fn test_replace_confirm_undo(cx: &mut gpui::TestAppContext) {
+        let mut cx = NeovimBackedTestContext::new(cx).await;
+
+        simulate_answers(
+            &mut cx,
+            ": 1 , $ space s / a a / d d / g c",
+            "y y y y u",
+            indoc! {"
+                ˇaa aa
+                aa
+                bb aa"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                ˇaa aa
+                aa
+                bb aa"});
+
+        simulate_answers(
+            &mut cx,
+            ": 1 , $ space s / a a / d d / g c",
+            "n a u",
+            indoc! {"
+                ˇaa aa
+                aa
+                bb aa"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                ˇaa aa
+                aa
+                bb aa"});
+    }
+
+    // Each question uses its own match.
+    #[gpui::test]
+    async fn test_replace_confirm_groups_and_indentation(cx: &mut gpui::TestAppContext) {
+        let mut cx = NeovimBackedTestContext::new(cx).await;
+
+        // `\1` is the text that the parentheses matched.
+        simulate_answers(
+            &mut cx,
+            ": % s / \\ ( [ a - z ] \\ ) b / \\ 1 x / g c",
+            "y y",
+            "ˇab cb",
+        )
+        .await
+        .assert_eq("ˇax cx");
+
+        simulate_answers(
+            &mut cx,
+            ": 1 , $ space s / a a / d d / g c",
+            "y y",
+            indoc! {"
+                ˇbb
+                    x aa
+                    y aa"},
+        )
+        .await
+        .assert_eq(indoc! {"
+                bb
+                    x dd
+                ˇ    y dd"});
+    }
+
+    #[gpui::test]
+    async fn test_replace_confirm_ignores_other_keys(cx: &mut gpui::TestAppContext) {
+        let mut cx = VimTestContext::new(cx, true).await;
+        cx.set_state("ˇaa aa", Mode::Normal);
+
+        // `x` deletes a character in normal mode. It is not an answer, so the question
+        // stays and the text does not change.
+        cx.simulate_keystrokes(": s / a a / d d / g c enter");
+        cx.simulate_keystrokes("x");
+        cx.assert_state("ˇaa aa", Mode::Normal);
+        cx.simulate_keystrokes("n y");
+        cx.assert_state("ˇaa dd", Mode::Normal);
+
+        // The questions are over, so `x` deletes again.
+        cx.simulate_keystrokes("x");
+        cx.assert_state("ˇa dd", Mode::Normal);
     }
 
     #[gpui::test]

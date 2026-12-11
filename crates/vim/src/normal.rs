@@ -1,4 +1,5 @@
 mod change;
+pub(crate) mod confirm_substitute;
 mod convert;
 mod delete;
 mod increment;

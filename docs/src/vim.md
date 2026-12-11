@@ -326,20 +326,33 @@ These commands jump to specific positions in the file.
 
 This command replaces text. It emulates the substitute command in vim. The substitute command uses regular expressions, and Zed uses a slightly different syntax than vim. You can learn more about Zed's syntax below, [in the regex differences section](#regex-differences). Zed will replace only the first occurrence of the search pattern in the current line. To replace all matches append the `g` flag.
 
-| Command                 | Description                       |
-| ----------------------- | --------------------------------- |
-| `:[range]s/foo/bar/[g]` | Replace instances of foo with bar |
+| Command                  | Description                        |
+| ------------------------ | ---------------------------------- |
+| `:[range]s/foo/bar/[g]`  | Replace instances of foo with bar  |
+| `:[range]s/foo/bar/[g]c` | Ask before replacing each instance |
+
+With the `c` flag, Zed asks about each instance. Answer with one key:
+
+| Key             | Answer                                 |
+| --------------- | -------------------------------------- |
+| `y` or `enter`  | Replace this instance                  |
+| `n`             | Skip this instance                     |
+| `a`             | Replace this instance and all the rest |
+| `l`             | Replace this instance and stop         |
+| `q` or `escape` | Stop                                   |
 
 ### Editing
 
 These commands help you edit text.
 
-| Command           | Description                                             |
-| ----------------- | ------------------------------------------------------- |
-| `:j[oin]`         | Join the current line                                   |
-| `:d[elete][l][p]` | Delete the current line                                 |
-| `:s[ort] [i]`     | Sort the current selection (with i, case-insensitively) |
-| `:y[ank]`         | Yank (copy) the current selection or line               |
+| Command                                     | Description                                             |
+| ------------------------------------------- | ------------------------------------------------------- |
+| `:j[oin]`                                   | Join the current line                                   |
+| `:d[elete][l][p]`                           | Delete the current line                                 |
+| `:s[ort] [i]`                               | Sort the current selection (with i, case-insensitively) |
+| `:y[ank]`                                   | Yank (copy) the current selection or line               |
+| `:[range]co[py] {line}`, `:[range]t {line}` | Copy lines to below the given line                      |
+| `:[range]m[ove] {line}`                     | Move lines to below the given line                      |
 
 ### Set
 
@@ -683,6 +696,6 @@ Zed uses a different regular expression engine from Vim. This means that you wil
 - **Global option**: By default, in Vim, regex searches only match the first occurrence on a line, and you append `/g` at the end of your query to find all matches. In Zed, regex searches are global by default.
 - **Case sensitivity**: Vim uses `/i` to indicate a case-insensitive search. In Zed you can either write `(?i)` at the start of the pattern or toggle case-sensitivity with the shortcut {#kb search::ToggleCaseSensitive}.
 
-> **Note**: To help with the transition, the command palette will fix parentheses and replace groups for you when you write a Vim-style substitute command, `:%s//`. So, Zed will convert `%s:/\(a\)(b)/\1/` into a search for "(a)\(b\)" and a replacement of "$1".
+> **Note**: To help with the transition, the command palette will fix parentheses, `|`, `+`, `?`, `{`, `}`, and replace groups for you when you write a Vim-style substitute command, `:%s//`. So, Zed will convert `%s:/\(a\)(b)/\1/` into a search for "(a)\(b\)" and a replacement of "${1}".
 
 For the full syntax supported by Zed's regex engine [see the regex crate documentation](https://docs.rs/regex/latest/regex/#syntax).

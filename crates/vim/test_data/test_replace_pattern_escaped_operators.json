@@ -1,0 +1,53 @@
+{"Put":{"state":"ˇcat or dog"}}
+{"Key":":"}
+{"Key":"%"}
+{"Key":"s"}
+{"Key":"/"}
+{"Key":"c"}
+{"Key":"a"}
+{"Key":"t"}
+{"Key":"\\"}
+{"Key":"|"}
+{"Key":"d"}
+{"Key":"o"}
+{"Key":"g"}
+{"Key":"/"}
+{"Key":"p"}
+{"Key":"e"}
+{"Key":"t"}
+{"Key":"/"}
+{"Key":"g"}
+{"Key":"enter"}
+{"Get":{"state":"ˇpet or pet","mode":"Normal"}}
+{"Put":{"state":"ˇaab ab b"}}
+{"Key":":"}
+{"Key":"%"}
+{"Key":"s"}
+{"Key":"/"}
+{"Key":"a"}
+{"Key":"\\"}
+{"Key":"+"}
+{"Key":"b"}
+{"Key":"/"}
+{"Key":"x"}
+{"Key":"/"}
+{"Key":"g"}
+{"Key":"enter"}
+{"Get":{"state":"ˇx x b","mode":"Normal"}}
+{"Put":{"state":"ˇa|b a+b a-b"}}
+{"Key":":"}
+{"Key":"%"}
+{"Key":"s"}
+{"Key":"/"}
+{"Key":"a"}
+{"Key":"["}
+{"Key":"|"}
+{"Key":"+"}
+{"Key":"]"}
+{"Key":"b"}
+{"Key":"/"}
+{"Key":"x"}
+{"Key":"/"}
+{"Key":"g"}
+{"Key":"enter"}
+{"Get":{"state":"ˇx x a-b","mode":"Normal"}}

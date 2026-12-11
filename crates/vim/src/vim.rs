@@ -17,6 +17,7 @@ mod replace;
 mod rewrap;
 mod state;
 mod surrounds;
+mod transfer_lines;
 mod visual;
 
 use crate::normal::paste::Paste as VimPaste;
@@ -37,7 +38,7 @@ use language::{CursorShape, Point, Selection, SelectionGoal, TransactionId};
 pub use mode_indicator::ModeIndicator;
 use motion::Motion;
 use multi_buffer::ToPoint as _;
-use normal::search::SearchSubmit;
+use normal::{confirm_substitute::ConfirmSubstitute, search::SearchSubmit};
 use object::Object;
 use schemars::JsonSchema;
 use search::BufferSearchBar;
@@ -534,6 +535,7 @@ pub(crate) struct Vim {
 
     last_command: Option<String>,
     running_command: Option<Task<()>>,
+    pub(crate) confirm_substitute: Option<ConfirmSubstitute>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -601,6 +603,7 @@ impl Vim {
 
             last_command: None,
             running_command: None,
+            confirm_substitute: None,
 
             editor: editor.downgrade(),
             _subscriptions: vec![
@@ -994,6 +997,7 @@ impl Vim {
             helix::register(editor, cx);
             motion::register(editor, cx);
             command::register(editor, cx);
+            transfer_lines::register(editor, cx);
             replace::register(editor, cx);
             indent::register(editor, cx);
             rewrap::register(editor, cx);
@@ -1230,6 +1234,7 @@ impl Vim {
         self.last_mode = last_mode;
         self.mode = mode;
         self.operator_stack.clear();
+        self.confirm_substitute.take();
         self.selected_register.take();
         self.cancel_running_command(window, cx);
         if mode == Mode::Normal || mode != last_mode {
@@ -1808,6 +1813,7 @@ impl Vim {
         Vim::take_count(cx);
         Vim::take_forced_motion(cx);
         self.selected_register.take();
+        self.confirm_substitute.take();
         self.operator_stack.clear();
         self.sync_vim_settings(window, cx);
     }
@@ -2232,6 +2238,7 @@ impl Vim {
                 }
                 _ => self.clear_operator(window, cx),
             },
+            Some(Operator::ConfirmSubstitute) => self.answer_confirm_substitute(&text, window, cx),
             Some(Operator::Mark) => self.create_mark(text, window, cx),
             Some(Operator::RecordRegister) => {
                 self.record_register(text.chars().next().unwrap(), window, cx)

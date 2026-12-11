@@ -1,0 +1,35 @@
+{"Put":{"state":"ˇx |> f() |> g()\nh()"}}
+{"Key":":"}
+{"Key":"1"}
+{"Key":","}
+{"Key":"$"}
+{"Key":"space"}
+{"Key":"s"}
+{"Key":"/"}
+{"Key":"|"}
+{"Key":">"}
+{"Key":"/"}
+{"Key":"%"}
+{"Key":">"}
+{"Key":"%"}
+{"Key":"/"}
+{"Key":"g"}
+{"Key":"enter"}
+{"Get":{"state":"ˇx %>% f() %>% g()\nh()","mode":"Normal"}}
+{"Put":{"state":"ˇy+1 yy1"}}
+{"Key":":"}
+{"Key":"1"}
+{"Key":","}
+{"Key":"$"}
+{"Key":"space"}
+{"Key":"s"}
+{"Key":"/"}
+{"Key":"y"}
+{"Key":"+"}
+{"Key":"1"}
+{"Key":"/"}
+{"Key":"w"}
+{"Key":"/"}
+{"Key":"g"}
+{"Key":"enter"}
+{"Get":{"state":"ˇw yy1","mode":"Normal"}}

@@ -1,0 +1,129 @@
+{"Put":{"state":"ˇf <- function(x) { x }"}}
+{"Key":":"}
+{"Key":"%"}
+{"Key":"s"}
+{"Key":"/"}
+{"Key":"{"}
+{"Key":"space"}
+{"Key":"x"}
+{"Key":"space"}
+{"Key":"}"}
+{"Key":"/"}
+{"Key":"{"}
+{"Key":"space"}
+{"Key":"y"}
+{"Key":"space"}
+{"Key":"}"}
+{"Key":"/"}
+{"Key":"g"}
+{"Key":"enter"}
+{"Get":{"state":"ˇf <- function(x) { y }","mode":"Normal"}}
+{"Put":{"state":"ˇa? b"}}
+{"Key":":"}
+{"Key":"%"}
+{"Key":"s"}
+{"Key":"/"}
+{"Key":"a"}
+{"Key":"?"}
+{"Key":"/"}
+{"Key":"x"}
+{"Key":"/"}
+{"Key":"g"}
+{"Key":"enter"}
+{"Get":{"state":"ˇx b","mode":"Normal"}}
+{"Put":{"state":"ˇcolour color"}}
+{"Key":":"}
+{"Key":"%"}
+{"Key":"s"}
+{"Key":"/"}
+{"Key":"c"}
+{"Key":"o"}
+{"Key":"l"}
+{"Key":"o"}
+{"Key":"u"}
+{"Key":"\\"}
+{"Key":"?"}
+{"Key":"r"}
+{"Key":"/"}
+{"Key":"x"}
+{"Key":"/"}
+{"Key":"g"}
+{"Key":"enter"}
+{"Get":{"state":"ˇx x","mode":"Normal"}}
+{"Put":{"state":"ˇcolour color"}}
+{"Key":":"}
+{"Key":"%"}
+{"Key":"s"}
+{"Key":"/"}
+{"Key":"c"}
+{"Key":"o"}
+{"Key":"l"}
+{"Key":"o"}
+{"Key":"u"}
+{"Key":"\\"}
+{"Key":"="}
+{"Key":"r"}
+{"Key":"/"}
+{"Key":"x"}
+{"Key":"/"}
+{"Key":"g"}
+{"Key":"enter"}
+{"Get":{"state":"ˇx x","mode":"Normal"}}
+{"Put":{"state":"ˇ123 12"}}
+{"Key":":"}
+{"Key":"%"}
+{"Key":"s"}
+{"Key":"/"}
+{"Key":"["}
+{"Key":"0"}
+{"Key":"-"}
+{"Key":"9"}
+{"Key":"]"}
+{"Key":"\\"}
+{"Key":"{"}
+{"Key":"3"}
+{"Key":"}"}
+{"Key":"/"}
+{"Key":"n"}
+{"Key":"/"}
+{"Key":"g"}
+{"Key":"enter"}
+{"Get":{"state":"ˇn 12","mode":"Normal"}}
+{"Put":{"state":"ˇ123 12"}}
+{"Key":":"}
+{"Key":"%"}
+{"Key":"s"}
+{"Key":"/"}
+{"Key":"["}
+{"Key":"0"}
+{"Key":"-"}
+{"Key":"9"}
+{"Key":"]"}
+{"Key":"\\"}
+{"Key":"{"}
+{"Key":"2"}
+{"Key":","}
+{"Key":"3"}
+{"Key":"\\"}
+{"Key":"}"}
+{"Key":"/"}
+{"Key":"n"}
+{"Key":"/"}
+{"Key":"g"}
+{"Key":"enter"}
+{"Get":{"state":"ˇn n","mode":"Normal"}}
+{"Put":{"state":"ˇa{b}c"}}
+{"Key":":"}
+{"Key":"%"}
+{"Key":"s"}
+{"Key":"/"}
+{"Key":"["}
+{"Key":"{"}
+{"Key":"}"}
+{"Key":"]"}
+{"Key":"/"}
+{"Key":"|"}
+{"Key":"/"}
+{"Key":"g"}
+{"Key":"enter"}
+{"Get":{"state":"ˇa|b|c","mode":"Normal"}}
