@@ -40,30 +40,53 @@ pub fn global(cx: &App) -> Arc<dyn CredentialsProvider> {
 }
 
 fn new(cx: &App) -> Arc<dyn CredentialsProvider> {
-    let use_development_provider = match ReleaseChannel::try_global(cx) {
-        Some(ReleaseChannel::Dev) => {
-            // In development we default to using the development
-            // credentials provider to avoid getting spammed by relentless
-            // keychain access prompts.
-            //
-            // However, if the `ZED_DEVELOPMENT_USE_KEYCHAIN` environment
-            // variable is set, we will use the actual keychain.
-            !*ZED_DEVELOPMENT_USE_KEYCHAIN
-        }
-        Some(ReleaseChannel::Nightly | ReleaseChannel::Preview | ReleaseChannel::Stable) | None => {
-            false
-        }
-    };
-
-    if use_development_provider {
+    let channel = ReleaseChannel::try_global(cx);
+    if stores_credentials_in_file(
+        channel,
+        cfg!(debug_assertions),
+        *ZED_DEVELOPMENT_USE_KEYCHAIN,
+    ) {
         Arc::new(DevelopmentCredentialsProvider::new())
     } else {
-        Arc::new(KeychainCredentialsProvider)
+        Arc::new(KeychainCredentialsProvider {
+            entry_prefix: keychain_entry_prefix(channel),
+        })
+    }
+}
+
+/// In development we default to using the development credentials provider to avoid
+/// getting spammed by relentless keychain access prompts.
+///
+/// A release build of the dev channel is an app that someone uses every day, so it gets
+/// the keychain like every other app.
+fn stores_credentials_in_file(
+    channel: Option<ReleaseChannel>,
+    is_debug_build: bool,
+    use_keychain: bool,
+) -> bool {
+    channel == Some(ReleaseChannel::Dev) && is_debug_build && !use_keychain
+}
+
+/// Zed Dev sits beside the ordinary Zed on one machine. With entries of its own, signing
+/// in or out of Zed Dev leaves the ordinary Zed signed in as it was.
+fn keychain_entry_prefix(channel: Option<ReleaseChannel>) -> &'static str {
+    if channel == Some(ReleaseChannel::Dev) {
+        "zed-dev "
+    } else {
+        ""
     }
 }
 
 /// A credentials provider that stores credentials in the system keychain.
-struct KeychainCredentialsProvider;
+struct KeychainCredentialsProvider {
+    entry_prefix: &'static str,
+}
+
+impl KeychainCredentialsProvider {
+    fn entry(&self, url: &str) -> String {
+        format!("{}{url}", self.entry_prefix)
+    }
+}
 
 impl CredentialsProvider for KeychainCredentialsProvider {
     fn read_credentials<'a>(
@@ -71,7 +94,7 @@ impl CredentialsProvider for KeychainCredentialsProvider {
         url: &'a str,
         cx: &'a AsyncApp,
     ) -> Pin<Box<dyn Future<Output = Result<Option<(String, Vec<u8>)>>> + 'a>> {
-        async move { cx.update(|cx| cx.read_credentials(url)).await }.boxed_local()
+        async move { cx.update(|cx| cx.read_credentials(&self.entry(url))).await }.boxed_local()
     }
 
     fn write_credentials<'a>(
@@ -82,7 +105,7 @@ impl CredentialsProvider for KeychainCredentialsProvider {
         cx: &'a AsyncApp,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>> {
         async move {
-            cx.update(move |cx| cx.write_credentials(url, username, password))
+            cx.update(move |cx| cx.write_credentials(&self.entry(url), username, password))
                 .await
         }
         .boxed_local()
@@ -97,8 +120,10 @@ impl CredentialsProvider for KeychainCredentialsProvider {
         cx: &'a AsyncApp,
     ) -> Pin<Box<dyn Future<Output = Result<bool>> + 'a>> {
         async move {
-            cx.update(move |cx| cx.write_credentials_if_not_exists(url, username, password))
-                .await
+            cx.update(move |cx| {
+                cx.write_credentials_if_not_exists(&self.entry(url), username, password)
+            })
+            .await
         }
         .boxed_local()
     }
@@ -108,7 +133,11 @@ impl CredentialsProvider for KeychainCredentialsProvider {
         url: &'a str,
         cx: &'a AsyncApp,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>> {
-        async move { cx.update(move |cx| cx.delete_credentials(url)).await }.boxed_local()
+        async move {
+            cx.update(move |cx| cx.delete_credentials(&self.entry(url)))
+                .await
+        }
+        .boxed_local()
     }
 }
 
@@ -189,5 +218,38 @@ impl CredentialsProvider for DevelopmentCredentialsProvider {
             self.save_credentials(&credentials)
         }
         .boxed_local()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DEV: Option<ReleaseChannel> = Some(ReleaseChannel::Dev);
+    const STABLE: Option<ReleaseChannel> = Some(ReleaseChannel::Stable);
+
+    #[test]
+    fn test_only_debug_builds_store_credentials_in_a_file() {
+        // The file is plain text, so no app that people use may write to it.
+        assert!(!stores_credentials_in_file(DEV, false, false));
+        assert!(!stores_credentials_in_file(STABLE, false, false));
+        assert!(!stores_credentials_in_file(STABLE, true, false));
+        assert!(!stores_credentials_in_file(None, true, false));
+
+        assert!(stores_credentials_in_file(DEV, true, false));
+        assert!(!stores_credentials_in_file(DEV, true, true));
+    }
+
+    #[test]
+    fn test_zed_dev_and_zed_have_separate_keychain_entries() {
+        let entry = |channel| {
+            KeychainCredentialsProvider {
+                entry_prefix: keychain_entry_prefix(channel),
+            }
+            .entry("https://zed.dev")
+        };
+        // Changing the ordinary Zed's entry would sign out everyone who uses it.
+        assert_eq!(entry(STABLE), "https://zed.dev");
+        assert_ne!(entry(DEV), entry(STABLE));
     }
 }
